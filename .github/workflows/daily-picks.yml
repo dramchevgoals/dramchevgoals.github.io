@@ -1,0 +1,34 @@
+name: Дневни прогнози
+
+on:
+  schedule:
+    - cron: "45 4 * * *"   # 06:45 София (зимно време): нови прогнози за деня + резултати
+    - cron: "40 22 * * *"  # 00:40 София: отчитане на резултатите от вечерта
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-picks
+  cancel-in-progress: false
+
+jobs:
+  picks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Прогнози и резултати
+        run: python3 scripts/daily_picks.py
+      - name: Качване в сайта
+        run: |
+          if git diff --quiet; then echo "Няма промени"; exit 0; fi
+          git config user.name "Dramchev Goals"
+          git config user.email "noreply@dramchevgoals.com"
+          git commit -am "Обновяване $(date -u +%Y-%m-%dT%H:%MZ)"
+          for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
+          exit 1
