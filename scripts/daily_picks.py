@@ -34,7 +34,7 @@ FOOTBALL = {
     "ita.coppa_italia": "Coppa Italia", "ger.dfb_pokal": "German DFB Pokal",
 }
 NBA = {"nba": "НБА"}
-MAX_PICKS, MAX_VALUE = 5, 3
+MAX_VALUE, LEAN_PER_SPORT = 3, 5  # до 3 със стойност + по 5 вероятни (над 60%) за футбол и за НБА
 
 
 def get(url, tries=3):
@@ -226,28 +226,32 @@ def context_lines(sport, hc, ac):
     return L
 
 
-def choose(cands):
+def choose(cands, have=()):
+    """have = already locked picks for the day (only missing slots are filled)."""
+    picks, used = [], {p.get("eid") for p in have}
+    n_value = sum(1 for p in have if not p.get("lean"))
     # strict value: our estimate beats the price by a margin, sensible odds
     val = [c for c in cands if c["ev"] >= 0.04 and c["p"] >= 0.42 and 1.4 <= c["o"] <= 3.2 and c["side"] != "d"]
     val.sort(key=lambda c: (-c["ev"] * c["p"], c["ko"]))
-    picks, used = [], set()
     for c in val:
-        if len(picks) >= MAX_VALUE:
+        if n_value >= MAX_VALUE:
             break
         if c["eid"] in used:
             continue
-        used.add(c["eid"])
+        used.add(c["eid"]); n_value += 1
         picks.append(dict(c, lean=False, stakePct=1))
-    # most likely outcomes, without a clear negative edge
-    lean = [c for c in cands if c["p"] >= 0.6 and c["o"] >= 1.2 and c["ev"] >= -0.06 and c["side"] != "d"]
-    lean.sort(key=lambda c: (-(c["p"] + 0.5 * c["ev"]), c["ko"]))
-    for c in lean:
-        if len(picks) >= MAX_PICKS:
-            break
-        if c["eid"] in used:
-            continue
-        used.add(c["eid"])
-        picks.append(dict(c, lean=True, stakePct=0.5, safe=c["p"] >= 0.7))
+    # likely outcomes (60%+): up to LEAN_PER_SPORT per sport; prefer ones without a clear negative edge
+    for sp in ("f", "n"):
+        n = sum(1 for p in have if p.get("lean") and p.get("sport") == sp)
+        lean = [c for c in cands if c["sport"] == sp and c["p"] >= 0.6 and c["o"] >= 1.15 and c["side"] != "d"]
+        lean.sort(key=lambda c: (c["ev"] < -0.06, -(c["p"] + 0.5 * c["ev"]), c["ko"]))
+        for c in lean:
+            if n >= LEAN_PER_SPORT:
+                break
+            if c["eid"] in used:
+                continue
+            used.add(c["eid"]); n += 1
+            picks.append(dict(c, lean=True, stakePct=0.5, safe=c["p"] >= 0.7))
     picks.sort(key=lambda c: c["ko"])
     res = []
     for c in picks:
@@ -369,7 +373,26 @@ def main():
         ledger["head"] = prev
         print(f"{ds}: scanned {scanned} games, {len(new)} picks")
     else:
-        print(f"{ds}: picks already locked, only settling")
+        have = today["picks"]
+        need = any(sum(1 for p in have if p.get("lean") and p.get("sport") == sp) < LEAN_PER_SPORT for sp in ("f", "n"))
+        add = []
+        if need:  # top up likely picks (new entries only; locked ones stay as they are)
+            cands, scanned = candidates(day)
+            add = [p for p in choose(cands, have) if p["lean"]]
+        if add:
+            k = max(int(p["id"].rsplit("-", 1)[1]) for p in have)
+            prev = ledger.get("head") or "0" * 64
+            for p in add:
+                k += 1; p["id"] = f"{ds}-{k}"
+                e = {"id": p["id"], "date": ds, "ko": p["ko"], "sport": p["sport"], "league": p["league"], "t": p["t"],
+                     "mk": p["mk"], "o": p["o"], "minO": p["minO"], "lean": p["lean"], "p": p["p"], "gen": stamp, "rec": stamp}
+                e["h"] = prev = chain(prev, e)
+                ledger["e"].append(e)
+            ledger["head"] = prev
+            have.extend(add); have.sort(key=lambda p: p["ko"]); new = add
+            print(f"{ds}: added {len(add)} likely picks")
+        else:
+            print(f"{ds}: picks already locked, only settling")
     ledger["updated"] = stamp
     print(f"settled {settled}")
     for p in new:
