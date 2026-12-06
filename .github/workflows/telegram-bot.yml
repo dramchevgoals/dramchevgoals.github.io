@@ -1,0 +1,60 @@
+name: Telegram бот
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # нови абонати (/start, /stop) + сутрешни прогнози и резултати
+  workflow_run:
+    workflows: ["Дневни прогнози"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: telegram-bot
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TG_CHANNEL: ${{ vars.TELEGRAM_CHANNEL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Проверка за токен
+        id: tok
+        run: |
+          if [ -z "$TG_TOKEN" ]; then echo "Няма секрет TELEGRAM_BOT_TOKEN: ботът е изключен"; echo "on=0" >> "$GITHUB_OUTPUT"; else echo "on=1" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-python@v5
+        if: steps.tok.outputs.on == '1'
+        with:
+          python-version: "3.12"
+      - name: Състояние на бота (криптирано, в клон bot-state)
+        if: steps.tok.outputs.on == '1'
+        run: |
+          pip install -q cryptography
+          if git ls-remote --exit-code --heads origin bot-state >/dev/null; then
+            git fetch -q origin bot-state
+            git worktree add -q /tmp/bs FETCH_HEAD
+          else
+            git worktree add -q --detach /tmp/bs
+            cd /tmp/bs && git checkout -q --orphan bot-state-new && git rm -rfq . && rm -rf ./*
+          fi
+      - name: Абонати, прогнози и резултати
+        if: steps.tok.outputs.on == '1'
+        run: python3 scripts/telegram_bot.py --state /tmp/bs/tg_state.enc
+      - name: Запазване на състоянието
+        if: steps.tok.outputs.on == '1'
+        run: |
+          cd /tmp/bs
+          git add tg_state.enc 2>/dev/null || exit 0
+          if git diff --cached --quiet; then echo "Няма промени"; exit 0; fi
+          git config user.name "Dramchev Goals"
+          git config user.email "noreply@dramchevgoals.com"
+          git commit -qm "bot state"
+          git push -q origin HEAD:refs/heads/bot-state
