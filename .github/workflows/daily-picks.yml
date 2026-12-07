@@ -3,7 +3,7 @@ name: Дневни прогнози
 on:
   schedule:
     - cron: "45 4 * * *"   # 06:45 София (зимно време): нови прогнози за деня + резултати
-    - cron: "40 22 * * *"  # 00:40 София: отчитане на резултатите от вечерта
+    - cron: "40 22 * * *"  # 00:40 София: само отчитане на резултатите (без нови прогнози)
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Прогнози и резултати
-        run: python3 scripts/daily_picks.py
+        run: |
+          if [ "${{ github.event.schedule }}" = "40 22 * * *" ]; then
+            python3 -B scripts/daily_picks.py --settle-only
+          else
+            python3 -B scripts/daily_picks.py
+          fi
       - name: Качване в сайта
         run: |
           if git diff --quiet; then echo "Няма промени"; exit 0; fi

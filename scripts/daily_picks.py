@@ -327,6 +327,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--settle-only", action="store_true", help="night run: only settle results, never add picks")
     a = ap.parse_args()
     now = dt.datetime.now(dt.timezone.utc)
     day = dt.date.fromisoformat(a.date) if a.date else now.astimezone(SOFIA).date()
@@ -350,8 +351,12 @@ def main():
     ds = day.isoformat()
     today = next((d for d in data if d["date"] == ds), None)
     new = []
-    if today is None or not today.get("picks"):
+    earlier = {p.get("eid") for d in data if d["date"] != ds for p in d.get("picks") or []}
+    if a.settle_only:
+        print(f"{ds}: settle-only run")
+    elif today is None or not today.get("picks"):
         cands, scanned = candidates(day)
+        cands = [c for c in cands if c["eid"] not in earlier]  # a game is picked only once
         new = choose(cands)
         for i, p in enumerate(new, 1):
             p["id"] = f"{ds}-{i}"
@@ -378,6 +383,7 @@ def main():
         add = []
         if need:  # top up likely picks (new entries only; locked ones stay as they are)
             cands, scanned = candidates(day)
+            cands = [c for c in cands if c["eid"] not in earlier]
             add = [p for p in choose(cands, have) if p["lean"]]
         if add:
             k = max(int(p["id"].rsplit("-", 1)[1]) for p in have)
