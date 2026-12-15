@@ -327,6 +327,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--backup", action="store_true",
+                    help="reserve run: do nothing if today's picks are already on the site")
     a = ap.parse_args()
     now = dt.datetime.now(dt.timezone.utc)
     day = dt.date.fromisoformat(a.date) if a.date else now.astimezone(SOFIA).date()
@@ -334,6 +336,9 @@ def main():
     html = open(INDEX, encoding="utf-8").read()
     data, _ = read_block(html, "DATA")
     ledger, _ = read_block(html, "LEDGER")
+    if a.backup and any(d["date"] == day.isoformat() and d.get("picks") for d in data):
+        print(f"{day.isoformat()}: picks already published, backup run does nothing")
+        return
 
     # 1) settle earlier picks
     settled = 0

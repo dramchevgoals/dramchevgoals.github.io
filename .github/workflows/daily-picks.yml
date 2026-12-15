@@ -4,6 +4,8 @@ on:
   schedule:
     - cron: "45 4 * * *"   # 06:45 София (зимно време): нови прогнози за деня + резултати
     - cron: "40 22 * * *"  # 00:40 София: отчитане на резултатите от вечерта
+    - cron: "33 5 * * *"   # 07:33 София: резерва, ако GitHub е пропуснал сутрешното пускане
+    - cron: "7 7 * * *"    # 09:07 София: втора резерва
   workflow_dispatch:
 
 permissions:
@@ -23,7 +25,13 @@ jobs:
         with:
           python-version: "3.12"
       - name: Прогнози и резултати
-        run: python3 scripts/daily_picks.py
+        run: |
+          # резервните пускания не правят нищо, ако прогнозите за деня вече са в сайта
+          if [ "${{ github.event.schedule }}" = "33 5 * * *" ] || [ "${{ github.event.schedule }}" = "7 7 * * *" ]; then
+            python3 scripts/daily_picks.py --backup
+          else
+            python3 scripts/daily_picks.py
+          fi
       - name: Качване в сайта
         run: |
           if git diff --quiet; then echo "Няма промени"; exit 0; fi
