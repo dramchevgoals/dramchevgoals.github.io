@@ -4,6 +4,8 @@ on:
   schedule:
     - cron: "45 4 * * *"   # 06:45 София (зимно време): нови прогнози за деня + резултати
     - cron: "40 22 * * *"  # 00:40 София: само отчитане на резултатите (без нови прогнози)
+    - cron: "33 5 * * *"   # 07:33 София: резерва, ако GitHub е пропуснал сутрешното пускане
+    - cron: "7 7 * * *"    # 09:07 София: втора резерва
   workflow_dispatch:
 
 permissions:
@@ -23,9 +25,14 @@ jobs:
         with:
           python-version: "3.12"
       - name: Прогнози и резултати
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}  # по желание: реални коефициенти за тенис
         run: |
+          # нощното пускане само отчита; резервните не правят нищо, ако прогнозите за деня вече са в сайта
           if [ "${{ github.event.schedule }}" = "40 22 * * *" ]; then
             python3 -B scripts/daily_picks.py --settle-only
+          elif [ "${{ github.event.schedule }}" = "33 5 * * *" ] || [ "${{ github.event.schedule }}" = "7 7 * * *" ]; then
+            python3 -B scripts/daily_picks.py --backup
           else
             python3 -B scripts/daily_picks.py
           fi

@@ -14,6 +14,9 @@ Usage: python3 scripts/daily_picks.py [--date YYYY-MM-DD] [--dry]
 """
 import argparse, datetime as dt, hashlib, json, math, re, sys, time, urllib.request
 from zoneinfo import ZoneInfo
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tennis  # noqa: E402
 
 SOFIA = ZoneInfo("Europe/Sofia")
 ROOT = __file__.rsplit("/scripts/", 1)[0]
@@ -34,7 +37,7 @@ FOOTBALL = {
     "ita.coppa_italia": "Coppa Italia", "ger.dfb_pokal": "German DFB Pokal",
 }
 NBA = {"nba": "НБА"}
-MAX_VALUE, LEAN_PER_SPORT = 3, 5  # до 3 със стойност + по 5 вероятни (над 60%) за футбол и за НБА
+MAX_VALUE, LEAN_PER_SPORT, TENNIS_VALUE = 3, 5, 2  # до 3 със стойност + по 5 вероятни (над 60%) за футбол и за НБА
 
 
 def get(url, tries=3):
@@ -271,9 +274,45 @@ def choose(cands, have=()):
     return res
 
 
+def tennis_picks(ds, have, earlier):
+    """Up to TENNIS_VALUE value picks + LEAN_PER_SPORT likely (60%+) tennis picks for the day."""
+    try:
+        cands = tennis.candidates(ds)
+    except Exception as e:  # tennis must never break the football/NBA run
+        print("WARN tennis", e, file=sys.stderr)
+        return []
+    used = {p.get("eid") for p in have} | set(earlier)
+    nv = sum(1 for p in have if p.get("sport") == "t" and not p.get("lean"))
+    nl = sum(1 for p in have if p.get("sport") == "t" and p.get("lean"))
+    out = []
+    for c in cands:
+        if c["eid"] in used:
+            continue
+        if not c["lean"] and nv < TENNIS_VALUE:
+            nv += 1
+        elif c["lean"] and nl < LEAN_PER_SPORT:
+            nl += 1
+        else:
+            continue
+        used.add(c["eid"])
+        p = {k: c[k] for k in ("sport", "league", "t", "ko", "mk", "o", "p", "ev", "minO", "stakePct", "lean", "st", "eid", "why", "tour") if k in c}
+        if c.get("noodds"):
+            p["noodds"] = True
+        if c["lean"] and c["p"] >= 0.7:
+            p["safe"] = True
+        out.append(p)
+    return out
+
+
 def settle(p):
     """Return (res, score) for a finished game, or None."""
-    if p.get("res") or not p.get("eid") or not p.get("lp"):
+    if p.get("res") or not p.get("eid"):
+        return None
+    if p.get("sport") == "t":
+        r = tennis.result(p)
+        g = tennis.grade(p, r)
+        return (g, r["score"] or ("отказ" if r["void"] else "")) if g else None
+    if not p.get("lp"):
         return None
     s = get(f"{API}{p['lp']}/summary?event={p['eid']}")
     comp = ((s.get("header") or {}).get("competitions") or [{}])[0]
@@ -328,6 +367,8 @@ def main():
     ap.add_argument("--date")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--settle-only", action="store_true", help="night run: only settle results, never add picks")
+    ap.add_argument("--backup", action="store_true",
+                    help="reserve run: do nothing if today's picks are already on the site")
     a = ap.parse_args()
     now = dt.datetime.now(dt.timezone.utc)
     day = dt.date.fromisoformat(a.date) if a.date else now.astimezone(SOFIA).date()
@@ -335,6 +376,9 @@ def main():
     html = open(INDEX, encoding="utf-8").read()
     data, _ = read_block(html, "DATA")
     ledger, _ = read_block(html, "LEDGER")
+    if a.backup and any(d["date"] == day.isoformat() and d.get("picks") for d in data):
+        print(f"{day.isoformat()}: picks already published, backup run does nothing")
+        return
 
     # 1) settle earlier picks
     settled = 0
@@ -358,6 +402,8 @@ def main():
         cands, scanned = candidates(day)
         cands = [c for c in cands if c["eid"] not in earlier]  # a game is picked only once
         new = choose(cands)
+        new += tennis_picks(ds, new, earlier)
+        new.sort(key=lambda p: p["ko"])
         for i, p in enumerate(new, 1):
             p["id"] = f"{ds}-{i}"
         entry = {"date": ds, "generated": stamp, "scanned": scanned, "picks": new}
@@ -379,12 +425,13 @@ def main():
         print(f"{ds}: scanned {scanned} games, {len(new)} picks")
     else:
         have = today["picks"]
-        need = any(sum(1 for p in have if p.get("lean") and p.get("sport") == sp) < LEAN_PER_SPORT for sp in ("f", "n"))
+        need = any(sum(1 for p in have if p.get("lean") and p.get("sport") == sp) < LEAN_PER_SPORT for sp in ("f", "n", "t"))
         add = []
         if need:  # top up likely picks (new entries only; locked ones stay as they are)
             cands, scanned = candidates(day)
             cands = [c for c in cands if c["eid"] not in earlier]
             add = [p for p in choose(cands, have) if p["lean"]]
+            add += [p for p in tennis_picks(ds, have + add, earlier) if p["lean"]]
         if add:
             k = max(int(p["id"].rsplit("-", 1)[1]) for p in have)
             prev = ledger.get("head") or "0" * 64
